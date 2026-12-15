@@ -10,6 +10,17 @@ as the base for your entry. Start with [GETTING-STARTED.md](./GETTING-STARTED.md
 building the image, flashing it, and switching between workloads both by editing
 `admiral.yaml` and by using the `admrl` command.
 
+## Three ways to run an example
+
+| | Needs an account | Needs internet on the Pi | Use it for |
+| :--- | :--- | :--- | :--- |
+| **`admiral.yaml`**: set `compose:` and run `admrl local apply <device>` | No | No (only for the examples that install packages) | Keeping a record of what the device runs |
+| **`admrl` command**: `admrl local apply <device> --compose FILE` | No | No (same) | Quick tries |
+| **Admiral dashboard** at [app.admrl.co](https://app.admrl.co): claim the Pi, import the compose file, assign it | Yes | Yes | Managing the Pi from anywhere, or several Pis |
+
+The first two are covered step by step in [GETTING-STARTED.md](./GETTING-STARTED.md#4-switch-workloads).
+The dashboard route is in [the same guide](./GETTING-STARTED.md#way-3-use-the-admiral-dashboard).
+
 ## Examples
 
 | Folder | What it does | You need | Screen |

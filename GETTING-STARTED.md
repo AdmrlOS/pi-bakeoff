@@ -49,7 +49,8 @@ admrl local status
 A Pi runs one workload at a time. Applying another compose file replaces the whole workload.
 Named volumes stay, so installed packages and files survive a switch.
 
-There are two ways to switch. They do the same thing; pick whichever suits you.
+There are three ways to switch. They do the same thing; pick whichever suits you. The first two
+need no account and no internet.
 
 ### Way 1: change `compose:` in `admiral.yaml`
 
@@ -75,6 +76,30 @@ admrl local apply <device> --compose examples/pihole/docker-compose.yml
 
 Way 2 is handy for trying something without touching the file. Way 1 keeps a record of what
 the device should run, and `admrl build` uses it as the workload a new image boots with.
+
+### Way 3: use the Admiral dashboard
+
+The dashboard manages the Pi from the web, from anywhere, with an account. It needs the Pi to
+have internet, because the Pi registers with Admiral before you can claim it.
+
+1. **Claim the Pi once.** The Pi's screen shows a pairing key. Sign in at
+   [app.admrl.co](https://app.admrl.co), go to **Devices**, then **Add Host**, and enter the key.
+   When it asks what the device should run, keep the default, **Keep what this device is
+   running**, so nothing restarts. (From this folder, `admrl claim` does the same without a
+   pairing key.)
+2. **Add an example as a configuration.** Open **Configurations**, choose **New configuration**,
+   pick **Import docker-compose.yml** as the source, paste the example's compose file and
+   choose **Check compose file**, then save it.
+3. **Assign it to the Pi's fleet.** Open the fleet the Pi is in and choose **Assign
+   Configuration**. The Pi switches to the new workload. To go back, assign the old
+   configuration again.
+
+You can also edit the Pi's existing configuration to create a new version. The dashboard shows
+the device's workload status, including a rollback and its reason, if a service fails after an
+update.
+
+Mixing routes on one Pi is easy to get confused by: each route replaces the whole workload, and
+each only knows about what it sent last. Pick one route per Pi while you work.
 
 ## 5. Watch it run
 
