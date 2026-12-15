@@ -1,0 +1,32 @@
+services:
+  hwtest:
+    image: alpine:edge
+    command:
+      - sh
+      - -c
+      - |
+        report() {
+          echo "=============== $$(date -u +%FT%TZ) ==============="
+          echo "-- board: $$(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+          echo "-- GPIO: device nodes"
+          ls -l /dev/gpiochip* 2>&1
+          if command -v gpiodetect >/dev/null; then
+            echo "-- GPIO: chips"; gpiodetect 2>&1
+            echo "-- GPIO: lines on gpiochip0 (first 30)"; gpioinfo -c gpiochip0 2>&1 | head -32
+          else
+            echo "-- GPIO: libgpiod tools not installed (no network for apk?)"
+          fi
+          echo "-- GPU: DRM / VideoCore nodes"
+          ls -l /dev/dri /dev/vchiq /dev/vcio 2>&1
+          for d in /sys/class/drm/card* /sys/class/drm/renderD*; do
+            [ -e "$$d/device/driver" ] && echo "$$d -> driver $$(basename $$(readlink $$d/device/driver))"
+          done
+          echo "-- GPU: v3d / vc4 loaded?"; grep -E '^(v3d|vc4)' /proc/modules 2>&1
+          echo "-- I2C buses"; ls /dev/i2c-* 2>&1
+        }
+        apk add -q --no-cache libgpiod 2>/dev/null
+        while true; do report; sleep 60; done
+    network_mode: "host"
+    environment:
+      HWTEST_REV: "1"
+    restart: always

@@ -1,0 +1,30 @@
+services:
+  gpio-loop:
+    image: alpine:edge
+    command:
+      - sh
+      - -c
+      - |
+        # Loopback self-test: jumper GPIO17 (pin 11, output) to GPIO27 (pin 13, input).
+        CHIP=gpiochip0; OUT=17; IN=27
+        apk add -q --no-cache libgpiod 2>/dev/null
+        probe() {
+          gpioset -c $$CHIP $$OUT=$$1 &
+          P=$$!
+          sleep 0.3
+          R=$$(gpioget -c $$CHIP -b pull-down --numeric $$IN 2>&1)
+          kill $$P 2>/dev/null; wait $$P 2>/dev/null
+          echo "$$R"
+        }
+        echo "GPIO loopback: GPIO$$OUT (pin 11, out) -> GPIO$$IN (pin 13, in)"
+        while true; do
+          H=$$(probe 1); L=$$(probe 0)
+          if [ "$$H" = 1 ] && [ "$$L" = 0 ]; then
+            echo "$$(date -u +%T) PASS  (high->$$H low->$$L)"
+          else
+            echo "$$(date -u +%T) FAIL  (high->$$H expected 1, low->$$L expected 0) - is the jumper in place?"
+          fi
+          sleep 5
+        done
+    network_mode: "host"
+    restart: always

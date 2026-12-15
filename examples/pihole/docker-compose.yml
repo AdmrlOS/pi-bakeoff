@@ -1,0 +1,19 @@
+services:
+  pihole:
+    image: pihole/pihole:latest
+    # Pi-hole needs the host's ports 53 (DNS) and 80/443 (admin UI), so it
+    # uses host networking.
+    network_mode: "host"
+    environment:
+      TZ: Etc/UTC   # set your own, e.g. Europe/London
+      # Pi-hole v6: answer queries from any local subnet, not only the Pi's own.
+      FTLCONF_dns_listeningMode: local
+      # Password for the admin UI. Unset = Pi-hole generates a random one at
+      # first start and prints it in the logs. Set your own here if you prefer.
+      # FTLCONF_webserver_api_password: "change-me"
+    volumes:
+      - pihole-etc:/etc/pihole
+    restart: always
+
+volumes:
+  pihole-etc:

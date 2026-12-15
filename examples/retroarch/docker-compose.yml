@@ -1,0 +1,102 @@
+services:
+  retro:
+    image: alpine:3.24
+    command:
+      - sh
+      - -c
+      - |
+        # RetroArch on the HDMI monitor, keyboard only. ROMs go in /data/roms (volume retro-data).
+        until apk add -q --no-cache retroarch retroarch-assets libretro-core-info mesa-dri-gallium mesa-egl mesa-gles mesa-gbm eudev-libs alsa-lib alsa-utils gcc musl-dev libdrm-dev; do
+          echo "apk failed, retrying in 30s"; sleep 30
+        done
+        for p in libretro-2048 libretro-nestopia libretro-fceumm libretro-gambatte libretro-mgba; do
+          apk add -q --no-cache $$p || echo "skipped $$p"
+        done
+        mkdir -p /data/roms /data/saves /data/states /data/system
+        cat > /data/retroarch.cfg <<'CFG'
+        video_driver = "gl"
+        video_fullscreen = "true"
+        video_fullscreen_x = "800"
+        video_fullscreen_y = "600"
+        video_vsync = "true"
+        audio_driver = "alsa"
+        audio_device = "plughw:1,0"
+        midi_driver = "null"
+        input_driver = "udev"
+        input_joypad_driver = "udev"
+        menu_driver = "rgui"
+        libretro_directory = "/usr/lib/libretro"
+        libretro_info_path = "/usr/share/libretro/info"
+        assets_directory = "/usr/share/libretro/assets"
+        system_directory = "/data/system"
+        rgui_browser_directory = "/data/roms"
+        savefile_directory = "/data/saves"
+        savestate_directory = "/data/states"
+        config_save_on_exit = "false"
+        ui_companion_enable = "false"
+        ui_companion_start_on_boot = "false"
+        desktop_menu_enable = "false"
+        CFG
+        # the udev input driver finds keyboards through the udev database, so populate it
+        apk add -q --no-cache eudev 2>/dev/null
+        udevd --daemon 2>/dev/null; udevadm trigger --subsystem-match=input --action=add 2>/dev/null; udevadm settle -t 5 2>/dev/null
+        cat > /tmp/hold.c <<'HEOF'
+        #include <xf86drm.h>
+        #include <xf86drmMode.h>
+        #include <fcntl.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <unistd.h>
+        // Turn the HDMI output on at <=800 wide, then drop DRM master and idle, so the
+        // connector stays bound to an encoder/CRTC and RetroArch (which needs that) can start.
+        int main(void) {
+          int fd = open("/dev/dri/card2", O_RDWR);
+          if (fd < 0) { perror("open card2"); return 1; }
+          drmModeRes *r = drmModeGetResources(fd);
+          drmModeConnector *c = NULL;
+          for (int i = 0; i < r->count_connectors; i++) {
+            drmModeConnector *x = drmModeGetConnector(fd, r->connectors[i]);
+            if (x && x->connection == DRM_MODE_CONNECTED && x->count_modes) { c = x; break; }
+          }
+          if (!c) { fprintf(stderr, "no connected display\n"); return 1; }
+          drmModeModeInfo m = c->modes[c->count_modes - 1]; int best = 0;
+          for (int i = 0; i < c->count_modes; i++) {
+            drmModeModeInfo *k = &c->modes[i];
+            int a = k->hdisplay * k->vdisplay;
+            if (k->hdisplay <= 800 && (a > best || (a == best && k->vrefresh > m.vrefresh))) { m = *k; best = a; }
+          }
+          uint32_t crtc = 0;
+          for (int i = 0; i < c->count_encoders && !crtc; i++) {
+            drmModeEncoder *e = drmModeGetEncoder(fd, c->encoders[i]);
+            for (int k = 0; e && k < r->count_crtcs; k++)
+              if (e->possible_crtcs & (1u << k)) { crtc = r->crtcs[k]; break; }
+          }
+          struct drm_mode_create_dumb cd = { .width = m.hdisplay, .height = m.vdisplay, .bpp = 32 };
+          if (drmIoctl(fd, DRM_IOCTL_MODE_CREATE_DUMB, &cd)) { perror("create dumb"); return 1; }
+          uint32_t fb;
+          if (drmModeAddFB(fd, m.hdisplay, m.vdisplay, 24, 32, cd.pitch, cd.handle, &fb)) { perror("addfb"); return 1; }
+          if (drmModeSetCrtc(fd, crtc, fb, 0, 0, &c->connector_id, 1, &m)) { perror("setcrtc"); return 1; }
+          printf("display on: %s %dx%d@%d\n", m.name, m.hdisplay, m.vdisplay, m.vrefresh); fflush(stdout);
+          drmDropMaster(fd);
+          for (;;) pause();
+        }
+        HEOF
+        gcc -O2 -I/usr/include/libdrm -o /tmp/hold /tmp/hold.c -ldrm && { /tmp/hold & sleep 2; } || echo "display helper failed"
+        echo "--- sound cards"; cat /proc/asound/cards
+        echo "--- keyboards known to udev"; grep -l "ID_INPUT_KEYBOARD=1" /run/udev/data/* 2>/dev/null | head
+        echo "ROMs go in /data/roms (volume retro-data). Keys: arrows, X=OK, Z=back, Enter=start, Esc=quit."
+        while true; do
+          QT_QPA_PLATFORM=offscreen XDG_RUNTIME_DIR=/tmp retroarch --verbose --config /data/retroarch.cfg --menu >/data/retroarch.log 2>&1
+          echo "$$(date -u +%T) retroarch exited ($$?); last lines:"; tail -15 /data/retroarch.log
+          sleep 10
+        done
+    network_mode: "host"
+    x-admrl:
+      tty: true   # interactive: this service owns the device screen and keyboard (console on VT2, service on VT3)
+    volumes:
+      - retro-data:/data
+    restart: always
+
+volumes:
+  retro-data:

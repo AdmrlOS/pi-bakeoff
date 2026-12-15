@@ -1,0 +1,11 @@
+# Build settings for your Raspberry Pi image. Run `admrl build` in this folder.
+# The first build adds a `root:` line (your build key). Keep it: it lets you
+# manage the device from this machine later.
+board: rpi
+format: img
+telemetry: on
+
+# The workload the image boots with, and the one `admrl local apply <device>`
+# sends. Change this line to switch workloads (see GETTING-STARTED.md), or leave
+# it alone and use `--compose` instead.
+compose: examples/hello-nginx/docker-compose.yml

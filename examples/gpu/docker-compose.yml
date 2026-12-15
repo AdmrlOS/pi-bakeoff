@@ -1,0 +1,258 @@
+services:
+  gpu-render:
+    image: alpine:edge
+    command:
+      - sh
+      - -c
+      - |
+        # Headless GPU render self-test: compile render.c once, then draw + verify every 60s.
+        apk add -q --no-cache gcc musl-dev mesa-dev mesa-gbm mesa-dri-gallium mesa-egl mesa-gles 2>/dev/null
+        export XDG_RUNTIME_DIR=/tmp
+        cat > /tmp/render.c <<'CEOF'
+        // Headless GPU render test: draws a colored triangle into an offscreen
+        // framebuffer on the Pi's V3D GPU (render node, no display needed), reads the
+        // pixels back, checks them, and writes /tmp/out.ppm.
+        #include <EGL/egl.h>
+        #include <EGL/eglext.h>
+        #include <GLES3/gl3.h>
+        #include <gbm.h>
+        #include <fcntl.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <unistd.h>
+
+        #define W 320
+        #define H 240
+
+        static const char *vs = "attribute vec2 p; attribute vec3 c; varying vec3 v;"
+                                "void main(){ v=c; gl_Position=vec4(p,0.0,1.0); }";
+        static const char *fs = "precision mediump float; varying vec3 v;"
+                                "void main(){ gl_FragColor=vec4(v,1.0); }";
+
+        static GLuint compile(GLenum t, const char *s) {
+          GLuint h = glCreateShader(t);
+          glShaderSource(h, 1, &s, 0);
+          glCompileShader(h);
+          GLint ok; glGetShaderiv(h, GL_COMPILE_STATUS, &ok);
+          if (!ok) { char l[512]; glGetShaderInfoLog(h, 512, 0, l); fprintf(stderr, "shader: %s\n", l); exit(2); }
+          return h;
+        }
+
+        int main(void) {
+          int fd = open("/dev/dri/renderD128", O_RDWR);
+          if (fd < 0) { perror("open /dev/dri/renderD128"); return 1; }
+          struct gbm_device *g = gbm_create_device(fd);
+          PFNEGLGETPLATFORMDISPLAYEXTPROC gpd =
+              (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+          EGLDisplay d = gpd(EGL_PLATFORM_GBM_KHR, g, NULL);
+          EGLint maj, min;
+          if (!eglInitialize(d, &maj, &min)) { fprintf(stderr, "eglInitialize failed 0x%x\n", eglGetError()); return 1; }
+          eglBindAPI(EGL_OPENGL_ES_API);
+          EGLint ca[] = { EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE };
+          EGLContext x = eglCreateContext(d, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT, ca);
+          if (x == EGL_NO_CONTEXT) { fprintf(stderr, "no context 0x%x\n", eglGetError()); return 1; }
+          if (!eglMakeCurrent(d, EGL_NO_SURFACE, EGL_NO_SURFACE, x)) { fprintf(stderr, "makecurrent 0x%x\n", eglGetError()); return 1; }
+          printf("GL_RENDERER: %s\nGL_VERSION:  %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+
+          GLuint fb, rb;
+          glGenFramebuffers(1, &fb); glBindFramebuffer(GL_FRAMEBUFFER, fb);
+          glGenRenderbuffers(1, &rb); glBindRenderbuffer(GL_RENDERBUFFER, rb);
+          glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, W, H);
+          glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+          if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(stderr, "framebuffer incomplete\n"); return 1; }
+
+          GLuint prog = glCreateProgram();
+          glAttachShader(prog, compile(GL_VERTEX_SHADER, vs));
+          glAttachShader(prog, compile(GL_FRAGMENT_SHADER, fs));
+          glBindAttribLocation(prog, 0, "p"); glBindAttribLocation(prog, 1, "c");
+          glLinkProgram(prog); glUseProgram(prog);
+
+          float v[] = { -0.8f,-0.8f, 1,0,0,   0.8f,-0.8f, 0,1,0,   0.0f,0.8f, 0,0,1 };
+          GLuint vbo; glGenBuffers(1, &vbo); glBindBuffer(GL_ARRAY_BUFFER, vbo);
+          glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+          glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 20, (void *)0);
+          glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 20, (void *)8);
+          glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+
+          glViewport(0, 0, W, H);
+          glClearColor(0.05f, 0.05f, 0.15f, 1.0f);
+          glClear(GL_COLOR_BUFFER_BIT);
+          glDrawArrays(GL_TRIANGLES, 0, 3);
+          glFinish();
+
+          unsigned char *px = malloc(W * H * 4);
+          glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, px);
+          unsigned char *c = px + ((H / 2) * W + W / 2) * 4;   // inside the triangle
+          unsigned char *b = px;                                // corner = background
+          printf("center pixel: %d,%d,%d   corner pixel: %d,%d,%d\n", c[0], c[1], c[2], b[0], b[1], b[2]);
+
+          FILE *f = fopen("/tmp/out.ppm", "wb");
+          fprintf(f, "P6\n%d %d\n255\n", W, H);
+          for (int y = H - 1; y >= 0; y--)
+            for (int x2 = 0; x2 < W; x2++) fwrite(px + (y * W + x2) * 4, 1, 3, f);
+          fclose(f);
+
+          int ok = (c[0] + c[1] + c[2] > 150) && (b[2] > 20 && b[0] < 30);
+          printf("%s: triangle rendered on the GPU and read back\n", ok ? "PASS" : "FAIL");
+          return ok ? 0 : 3;
+        }
+        CEOF
+        gcc -O2 -o /tmp/render /tmp/render.c -lEGL -lGLESv2 -lgbm || { echo "FAIL: build error"; sleep 3600; exit 1; }
+        while true; do
+          OUT=$$(/tmp/render 2>&1); RC=$$?
+          echo "$$(date -u +%T) $$(echo "$$OUT" | grep GL_RENDERER) | $$(echo "$$OUT" | grep -E '^(PASS|FAIL)' || echo "FAIL (exit $$RC): $$OUT")"
+          sleep 60
+        done
+    network_mode: "host"
+    restart: always
+  gpu-display:
+    image: alpine:edge
+    command:
+      - sh
+      - -c
+      - |
+        # HDMI demo: show a rotating GPU triangle for SHOW seconds every PAUSE seconds,
+        # then hand the screen back to the device console.
+        SHOW=20; PAUSE=280
+        chvt 2 || echo "chvt 2 failed ($$?)"   # stay on the Admiral console while installing/compiling
+        apk add -q --no-cache gcc musl-dev mesa-dev mesa-gbm mesa-dri-gallium mesa-egl mesa-gles libdrm-dev 2>/dev/null
+        export XDG_RUNTIME_DIR=/tmp
+        cat > /tmp/kms.c <<'KEOF'
+        // Show a rotating GPU-rendered triangle on the HDMI monitor via DRM/KMS + GBM + EGL.
+        // usage: ./kms [seconds] [max-width]   (default 15 800)
+        #include <EGL/egl.h>
+        #include <EGL/eglext.h>
+        #include <GLES2/gl2.h>
+        #include <gbm.h>
+        #include <xf86drm.h>
+        #include <xf86drmMode.h>
+        #include <fcntl.h>
+        #include <math.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <time.h>
+        #include <unistd.h>
+
+        static const char *vs = "attribute vec2 p; attribute vec3 c; varying vec3 v; uniform float a; uniform float asp;"
+          "void main(){ v=c; float s=sin(a),k=cos(a); vec2 q=vec2(p.x*k-p.y*s, p.x*s+p.y*k);"
+          "gl_Position=vec4(q.x/asp, q.y, 0.0, 1.0); }";
+        static const char *fs = "precision mediump float; varying vec3 v; void main(){ gl_FragColor=vec4(v,1.0); }";
+
+        static GLuint compile(GLenum t, const char *s) {
+          GLuint h = glCreateShader(t); glShaderSource(h, 1, &s, 0); glCompileShader(h);
+          GLint ok; glGetShaderiv(h, GL_COMPILE_STATUS, &ok);
+          if (!ok) { char l[512]; glGetShaderInfoLog(h, 512, 0, l); fprintf(stderr, "shader: %s\n", l); exit(2); }
+          return h;
+        }
+        static void on_flip(int fd, unsigned f, unsigned s, unsigned us, void *d) { *(int *)d = 0; }
+        static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+        int main(int argc, char **argv) {
+          double secs = argc > 1 ? atof(argv[1]) : 15;
+          int fd = open("/dev/dri/card2", O_RDWR);
+          if (fd < 0) { perror("open /dev/dri/card2"); return 1; }
+          drmModeRes *res = drmModeGetResources(fd);
+          if (!res) { fprintf(stderr, "no DRM resources\n"); return 1; }
+          drmModeConnector *conn = NULL;
+          for (int i = 0; i < res->count_connectors; i++) {
+            drmModeConnector *c = drmModeGetConnector(fd, res->connectors[i]);
+            if (c && c->connection == DRM_MODE_CONNECTED && c->count_modes > 0) { conn = c; break; }
+            if (c) drmModeFreeConnector(c);
+          }
+          if (!conn) { fprintf(stderr, "no connected display\n"); return 1; }
+          int maxw = argc > 2 ? atoi(argv[2]) : 800;               // display buffers come from a small CMA pool
+          drmModeModeInfo mode = conn->modes[0]; int best = 0;
+          for (int i = 0; i < conn->count_modes; i++) {            // largest mode <= maxw wide, best refresh
+            drmModeModeInfo *m = &conn->modes[i];
+            if (m->hdisplay > maxw) continue;
+            int area = m->hdisplay * m->vdisplay;
+            if (area > best || (area == best && m->vrefresh > mode.vrefresh)) { mode = *m; best = area; }
+          }
+          drmModeEncoder *enc = conn->encoder_id ? drmModeGetEncoder(fd, conn->encoder_id) : NULL;
+          uint32_t crtc_id = 0;
+          if (enc) crtc_id = enc->crtc_id;
+          for (int i = 0; !crtc_id && i < res->count_encoders; i++) {
+            drmModeEncoder *e = drmModeGetEncoder(fd, res->encoders[i]);
+            for (int k = 0; e && k < res->count_crtcs; k++)
+              if (e->possible_crtcs & (1 << k)) { crtc_id = res->crtcs[k]; break; }
+          }
+          if (!crtc_id) { fprintf(stderr, "no CRTC\n"); return 1; }
+          drmModeCrtc *saved = drmModeGetCrtc(fd, crtc_id);
+          int W = mode.hdisplay, H = mode.vdisplay;
+          printf("display: %s %dx%d@%d\n", mode.name, W, H, mode.vrefresh);
+
+          struct gbm_device *g = gbm_create_device(fd);
+          struct gbm_surface *gs = gbm_surface_create(g, W, H, GBM_FORMAT_XRGB8888, GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING);
+          PFNEGLGETPLATFORMDISPLAYEXTPROC gpd = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+          EGLDisplay d = gpd(EGL_PLATFORM_GBM_KHR, g, NULL);
+          EGLint maj, min;
+          if (!eglInitialize(d, &maj, &min)) { fprintf(stderr, "eglInitialize failed\n"); return 1; }
+          eglBindAPI(EGL_OPENGL_ES_API);
+          EGLint ca[] = { EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                          EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE };
+          EGLConfig cfgs[64]; EGLint n = 0, chosen = -1;
+          eglChooseConfig(d, ca, cfgs, 64, &n);
+          for (int i = 0; i < n; i++) { EGLint id; eglGetConfigAttrib(d, cfgs[i], EGL_NATIVE_VISUAL_ID, &id); if (id == GBM_FORMAT_XRGB8888) { chosen = i; break; } }
+          if (chosen < 0) { fprintf(stderr, "no matching EGL config\n"); return 1; }
+          EGLint xa[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+          EGLContext x = eglCreateContext(d, cfgs[chosen], EGL_NO_CONTEXT, xa);
+          EGLSurface es = eglCreateWindowSurface(d, cfgs[chosen], (EGLNativeWindowType)gs, NULL);
+          if (x == EGL_NO_CONTEXT || es == EGL_NO_SURFACE) { fprintf(stderr, "context/surface failed 0x%x\n", eglGetError()); return 1; }
+          eglMakeCurrent(d, es, es, x);
+          printf("GL_RENDERER: %s\n", glGetString(GL_RENDERER));
+
+          GLuint prog = glCreateProgram();
+          glAttachShader(prog, compile(GL_VERTEX_SHADER, vs)); glAttachShader(prog, compile(GL_FRAGMENT_SHADER, fs));
+          glBindAttribLocation(prog, 0, "p"); glBindAttribLocation(prog, 1, "c");
+          glLinkProgram(prog); glUseProgram(prog);
+          GLint ua = glGetUniformLocation(prog, "a"), uasp = glGetUniformLocation(prog, "asp");
+          glUniform1f(uasp, (float)W / H);
+          float v[] = { -0.7f,-0.6f, 1,0,0,   0.7f,-0.6f, 0,1,0,   0.0f,0.75f, 0,0,1 };
+          GLuint vbo; glGenBuffers(1, &vbo); glBindBuffer(GL_ARRAY_BUFFER, vbo);
+          glBufferData(GL_ARRAY_BUFFER, sizeof v, v, GL_STATIC_DRAW);
+          glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 20, (void *)0);
+          glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 20, (void *)8);
+          glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
+          glViewport(0, 0, W, H);
+
+          struct gbm_bo *prev = NULL; uint32_t pfb = 0; int first = 1, frames = 0;
+          double t0 = now();
+          while (now() - t0 < secs) {
+            glClearColor(0.05f, 0.05f, 0.15f, 1.0f); glClear(GL_COLOR_BUFFER_BIT);
+            glUniform1f(ua, (float)(now() - t0) * 1.5f);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            eglSwapBuffers(d, es);
+            struct gbm_bo *bo = gbm_surface_lock_front_buffer(gs);
+            uint32_t fb = 0;
+            if (drmModeAddFB(fd, W, H, 24, 32, gbm_bo_get_stride(bo), gbm_bo_get_handle(bo).u32, &fb)) { perror("drmModeAddFB"); return 1; }
+            if (first) {
+              if (drmModeSetCrtc(fd, crtc_id, fb, 0, 0, &conn->connector_id, 1, &mode)) { perror("drmModeSetCrtc (is another process holding the display?)"); return 1; }
+              first = 0;
+            } else {
+              int waiting = 1;
+              if (drmModePageFlip(fd, crtc_id, fb, DRM_MODE_PAGE_FLIP_EVENT, &waiting)) { perror("drmModePageFlip"); return 1; }
+              drmEventContext ev = { .version = 2, .page_flip_handler = on_flip };
+              while (waiting) drmHandleEvent(fd, &ev);
+            }
+            if (prev) { drmModeRmFB(fd, pfb); gbm_surface_release_buffer(gs, prev); }
+            prev = bo; pfb = fb; frames++;
+          }
+          double el = now() - t0;
+          printf("PASS: displayed %d frames in %.1fs (%.1f fps) on the monitor\n", frames, el, frames / el);
+          if (saved && saved->buffer_id)
+            drmModeSetCrtc(fd, saved->crtc_id, saved->buffer_id, saved->x, saved->y, &conn->connector_id, 1, &saved->mode);
+          return 0;
+        }
+        KEOF
+        gcc -O2 -I/usr/include/libdrm -o /tmp/kms /tmp/kms.c -lEGL -lGLESv2 -lgbm -ldrm -lm || { echo "FAIL: build error"; sleep 3600; exit 1; }
+        while true; do
+          chvt 3 || echo "chvt 3 failed ($$?)"   # take the screen (workload VT)
+          OUT=$$(timeout $$((SHOW + 20)) /tmp/kms $$SHOW 800 2>&1); RC=$$?
+          chvt 2 || echo "chvt 2 failed ($$?)"   # hand it back to the Admiral console
+          echo "$$(date -u +%T) rc=$$RC $$(echo "$$OUT" | grep -E '^(display|PASS)' | tr '\n' ' ')$$( [ $$RC -ne 0 ] && echo "$$OUT" | tail -2 | tr '\n' ' ')"
+          sleep $$PAUSE
+        done
+    network_mode: "host"
+    x-admrl:
+      tty: true   # interactive: this service owns the device screen and keyboard (console on VT2, service on VT3)
+    restart: always
