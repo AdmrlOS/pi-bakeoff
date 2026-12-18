@@ -3,9 +3,82 @@
 From an empty SD card to a running workload on your Raspberry Pi. Every example in
 [`examples/`](./examples) is one compose file that you can run as it is, then change.
 
-You need a Raspberry Pi 4 (a Pi 5 is not covered here), an SD card or SSD, a computer with
-Docker and the `admrl` command-line tool, and internet on the Pi for first starts. Several
-examples install packages when they start.
+You need a Raspberry Pi 4 (a Pi 5 is not covered here), an SD card and reader, the official
+power supply, and internet on the Pi. Several examples install packages when they start.
+
+There are two routes. **Use the dashboard** (Part 1) unless you want to work offline with no
+account; then use the `admrl` command in local mode (Part 2). Pick one route per Pi: each route
+replaces the whole workload and only knows about what it sent last, so mixing them on one Pi
+gets confusing.
+
+# Part 1: the Admiral dashboard (recommended)
+
+The dashboard sets the Pi up from your browser, updates it over the air, shows its logs, and
+rolls a bad update back by itself. It is free on up to five devices.
+
+## 1. Sign up
+
+Create an account at [app.admrl.co/signup](https://app.admrl.co/signup). No credit card. The
+dashboard opens its setup guide the first time you sign in.
+
+## 2. Build the installer
+
+In the setup guide, under **What do you have?**, choose **A board to flash**, then **Build an
+installer**. Under **Board**, pick **Raspberry Pi**, and click **Build installer**. If you have
+no fleet yet, **My first fleet** is created for you, and the image is set to join it on first
+boot. The image builds in the background; download it from **Devices > Installers and
+profiles** when it is ready.
+
+The image contains your network settings and an enrolment key, so keep it to yourself.
+
+## 3. Write it to the card and boot
+
+Write the `.img` to the SD card with Raspberry Pi Imager (choose **Use custom**) or balenaEtcher.
+`dd` works too, but it erases the target disk, so check the disk name twice. Put the card in
+the Pi, connect a network cable (or set up Wi-Fi from the Pi's screen with **F3**), connect
+HDMI if the example uses a screen, and power it on.
+
+The first boot takes a few minutes. The Pi joins your fleet by itself, and the setup guide
+moves on when the Pi appears under **Devices**.
+
+## 4. Deploy an example
+
+1. In the setup guide's last step (or later, under **Deploy > Configurations**), choose **New
+   configuration** and pick **Import docker-compose.yml** as the source.
+2. Paste an example's compose file, for example
+   [`examples/hello-nginx/docker-compose.yml`](./examples/hello-nginx/docker-compose.yml), and
+   choose **Check compose file**. Save it.
+3. Click **Deploy** to assign it to your fleet. The Pi pulls the images and starts the workload.
+
+## 5. Switch workloads
+
+A Pi runs one workload at a time. To switch, import another example as a new configuration
+and assign it to the fleet (open the fleet, then **Assign Configuration**). To go back, assign
+the old configuration again. Named volumes stay, so installed packages and files survive a
+switch.
+
+You can also edit a configuration to create a new version; the fleet picks it up.
+
+## 6. Watch it run
+
+The device's page in the dashboard shows the workload status, each service's logs, and the
+reason for a rollback if a service fails after an update.
+
+For a shell inside a service, install the `admrl` command, sign in once, and connect. The Pi
+opens no inbound ports, so there is no SSH server or VPN to set up:
+
+```sh
+admrl login                                    # once; approve the sign-in in your browser
+admrl shell <device> --service NAME            # a shell inside a service
+admrl exec -i <device> --service NAME -- sh -c 'cat > /data/file' < local-file   # copy a file in
+```
+
+`<device>` is the Pi's name in the dashboard.
+
+# Part 2: the `admrl` command, local mode
+
+Local mode needs no account and no internet: you build the image on your own computer and
+manage the Pi over your local network. You need Docker and the `admrl` command-line tool.
 
 ## 1. Build the image
 
@@ -22,10 +95,8 @@ see the supported boards; this repo uses `rpi`.
 
 ## 2. Write it to the card and boot
 
-Write the `.img` to the SD card with Raspberry Pi Imager (choose **Use custom**), or with
-`dd`, which erases the target disk, so check the disk name twice. Put the card in the Pi,
-connect HDMI if the example uses a screen, and power it on. The first boot takes a few
-minutes.
+As in Part 1, step 3: write the `.img` to the card, put it in the Pi and power it on. The first
+boot takes a few minutes.
 
 ## 3. Trust the device
 
@@ -46,15 +117,10 @@ admrl local status
 
 ## 4. Switch workloads
 
-A Pi runs one workload at a time. Applying another compose file replaces the whole workload.
-Named volumes stay, so installed packages and files survive a switch.
+Applying another compose file replaces the whole workload. Named volumes stay. There are two
+ways; they do the same thing.
 
-There are three ways to switch. They do the same thing; pick whichever suits you. The first two
-need no account and no internet.
-
-### Way 1: change `compose:` in `admiral.yaml`
-
-Edit the `compose:` line, then apply:
+**Change `compose:` in `admiral.yaml`**, then apply:
 
 ```yaml
 compose: examples/pihole/docker-compose.yml
@@ -65,41 +131,19 @@ admrl local apply <device> --dry-run   # show what will change
 admrl local apply <device>             # apply it
 ```
 
-### Way 2: pass the file to the CLI
-
-Leave `admiral.yaml` alone and name the compose file on the command line:
+**Or pass the file on the command line**, leaving `admiral.yaml` alone:
 
 ```sh
 admrl local apply <device> --compose examples/pihole/docker-compose.yml --dry-run
 admrl local apply <device> --compose examples/pihole/docker-compose.yml
 ```
 
-Way 2 is handy for trying something without touching the file. Way 1 keeps a record of what
-the device should run, and `admrl build` uses it as the workload a new image boots with.
+`--compose` is handy for trying something without touching the file. Editing `admiral.yaml`
+keeps a record of what the device should run, and `admrl build` uses it as the workload a new
+image boots with.
 
-### Way 3: use the Admiral dashboard
-
-The dashboard manages the Pi from the web, from anywhere, with an account. It needs the Pi to
-have internet, because the Pi registers with Admiral before you can claim it.
-
-1. **Claim the Pi once.** The Pi's screen shows a pairing key. Sign in at
-   [app.admrl.co](https://app.admrl.co), go to **Devices**, then **Add Host**, and enter the key.
-   When it asks what the device should run, keep the default, **Keep what this device is
-   running**, so nothing restarts. (From this folder, `admrl claim` does the same without a
-   pairing key.)
-2. **Add an example as a configuration.** Open **Configurations**, choose **New configuration**,
-   pick **Import docker-compose.yml** as the source, paste the example's compose file and
-   choose **Check compose file**, then save it.
-3. **Assign it to the Pi's fleet.** Open the fleet the Pi is in and choose **Assign
-   Configuration**. The Pi switches to the new workload. To go back, assign the old
-   configuration again.
-
-You can also edit the Pi's existing configuration to create a new version. The dashboard shows
-the device's workload status, including a rollback and its reason, if a service fails after an
-update.
-
-Mixing routes on one Pi is easy to get confused by: each route replaces the whole workload, and
-each only knows about what it sent last. Pick one route per Pi while you work.
+To move this Pi to the dashboard later, run `admrl claim` from this folder. It adds the Pi to
+your organisation and keeps what it is running.
 
 ## 5. Watch it run
 
@@ -110,12 +154,12 @@ admrl shell <device> --service NAME            # a shell inside a service
 admrl exec -i <device> --service NAME -- sh -c 'cat > /data/file' < local-file   # copy a file in
 ```
 
-If a service fails shortly after an apply, the device returns to the previous version by
-itself. `status` shows why. A service that must do slow work on first start (an install, a
-download) should retry in a loop instead of exiting, or it will trigger that rollback.
+# Things that catch people
 
-## Things that catch people
-
+* **Rollbacks.** If a service fails shortly after an update, the device returns to the previous
+  version by itself, and the dashboard or `admrl local status` shows why. A service that must
+  do slow work on first start (an install, a download) should retry in a loop instead of
+  exiting, or it will trigger that rollback.
 * **"Nothing to change".** `local apply` compares against the last configuration it sent. If
   you fixed a file after a rollback and it says nothing changed, change anything in the file
   (an environment value is enough) and apply again.
@@ -125,6 +169,6 @@ download) should retry in a loop instead of exiting, or it will trigger that rol
 * **The screen.** Examples that draw to HDMI use `x-admrl: tty: true`, which gives the service
   the screen and keyboard and returns the status console when it stops. This hand-off is the
   least tested part of the repo. If the console is blank after you switch away from a screen
-  example, apply another workload or power-cycle the Pi, and tell us.
+  example, deploy another workload or power-cycle the Pi, and tell us.
 * **First starts are slow.** `yolo-camera` installs about 700 MB and takes around ten minutes.
 * **Plain compose `tty: true` does not give a service the screen.** Use `x-admrl`.
